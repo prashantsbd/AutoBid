@@ -462,6 +462,33 @@ class GoogleSheets:
         values = ws.get_all_records(numericise_ignore=["all"])
         return values
 
+    def get_hosts_with_accounts(self):
+        """
+        ActHosts (id, name, email, phone) 1 --- * Credentials (HostId FK -> ActHosts.id).
+        Returns [(host, [service_account, ...]), ...] in ActHosts order.
+        Accounts whose HostId matches no host are reported and left out.
+        """
+        hosts = self.get_account_hosts()
+        users = self.get_users()
+
+        accounts_by_host: dict[str, list[dict]] = {}
+        for user in users:
+            host_id = str(user.get("HostId", "")).strip()
+            accounts_by_host.setdefault(host_id, []).append(user)
+
+        grouped = []
+        for host in hosts:
+            host_id = str(host.get("id", "")).strip()
+            if not host_id:
+                continue
+            grouped.append((host, accounts_by_host.pop(host_id, [])))
+
+        # whatever is left has no matching host row
+        for host_id, orphans in accounts_by_host.items():
+            print(f"Skipping {len(orphans)} account(s) with unknown HostId: {host_id or '[EMPTY]'}")
+
+        return grouped
+
     def log_batch(self, batch: BatchLog):
         ws = self.sheet.worksheet("BatchLogs")
         ws.append_row(
@@ -792,32 +819,32 @@ def run():
             gsm.flush_execution_logs(session.execution_logs)
             session.execution_logs.clear()
 
-        users = gsm.get_users()
-        hosts = gsm.get_account_hosts()
-        batch.total_users = len(users)
+        hosts = gsm.get_hosts_with_accounts()
+        batch.total_users = sum(len(accounts) for _, accounts in hosts)
         pw_handler = PasswordChangeHandler(session=session, login_service=login_service)
 
-        for user in users:
-            try:
-                # Decrypt before login
-                result = login_service.login(user)
-                if result == LoginResult.FORCE_PW_CHANGE:
-                    if pw_handler.recover_login(user) != LoginResult.SUCCESS:
-                        print(f"Exception raised for user: {user['User']}")
+        for host, accounts in hosts:
+            for user in accounts:
+                try:
+                    # Decrypt before login
+                    result = login_service.login(user)
+                    if result == LoginResult.FORCE_PW_CHANGE:
+                        if pw_handler.recover_login(user) != LoginResult.SUCCESS:
+                            print(f"Exception raised for user: {user.get('User')}")
+                            batch.users_failed += 1
+                            continue
+
+                    elif result != LoginResult.SUCCESS:
                         batch.users_failed += 1
                         continue
 
-                elif result != LoginResult.SUCCESS:
-                    batch.users_failed += 1
-                    continue
+                    TaskExecutor(session).execute()
+                    login_service.logout()
+                    batch.users_processed += 1
 
-                TaskExecutor(session).execute()
-                login_service.logout()
-                batch.users_processed += 1
-
-            finally:
-                gsm.flush_execution_logs(session.execution_logs)
-                session.execution_logs.clear()
+                finally:
+                    gsm.flush_execution_logs(session.execution_logs)
+                    session.execution_logs.clear()
 
         batch.status = "SUCCESS"
     except Exception as e:
