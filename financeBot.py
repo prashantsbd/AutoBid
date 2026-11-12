@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 from dataclasses import dataclass, field
 from typing import Optional
 from utils import _int_or_default, _nearest_10_up
+from vault import DecryptionError, Secret, load_private_key, reveal_all, wipe, build_json_body
 
 
 load_dotenv()
@@ -33,7 +34,7 @@ class UserContext:
     username: Optional[str] = None
     kitta: Optional[int] = None
     crn: Optional[str] = field(default=None, repr=False)
-    mpin: Optional[str] = field(default=None, repr=False)
+    mpin: Optional[Secret] = field(default=None, repr=False)  # ciphertext until the apply request
     price_up_limit: Optional[float] = None
     email: Optional[str] = None
     boid: Optional[str] = None
@@ -84,6 +85,7 @@ class SessionContext:
             "Content-Type": "application/json",
         }
         self.user: UserContext | None = None
+        self.key = None  # RSA private key, loaded once in run()
         self.http = HttpClient(self)
         self.execution_logs: list[ExecutionLog] = []
 
@@ -104,6 +106,12 @@ class HttpClient:
     def __init__(self, session: SessionContext):
         self.session = session
         self.base_url = os.environ["base_url"].rstrip("/")
+        # (connect, read) seconds; runner is far from Nepal and MeroShare is slow on IPO days.
+        # No retries on timeout: a retried login risks lockout, a retried apply risks a duplicate.
+        self.timeout = (
+            _int_or_default(os.environ.get("HTTP_CONNECT_TIMEOUT"), 10),
+            _int_or_default(os.environ.get("HTTP_READ_TIMEOUT"), 60),
+        )
 
     def get(self, path):
         return self._request("GET", path)
@@ -111,13 +119,32 @@ class HttpClient:
     def post(self, path, json):
         return self._request("POST", path, json)
 
-    def _request(self, method, path, json=None):
+    def post_secret(self, path, payload: dict, secrets: dict[str, bytearray]):
+        """
+        POST where `secrets` (already revealed bytearrays) are spliced into the
+        body without becoming str. Body and secrets are zeroed afterwards,
+        whether the request succeeds or not.
+        """
+        body = None
+        try:
+            body = build_json_body(payload, secrets)
+            return self._request("POST", path, data=body)
+        finally:
+            wipe(body)
+            for buf in secrets.values():
+                wipe(buf)
+
+    def _request(self, method, path, json=None, data=None):
         path = path.lstrip("/")
         url = f"{self.base_url}/{path}"
         try:
             resp = requests.request(
-                method, url, headers=self.session.headers, json=json
+                method, url, headers=self.session.headers, json=json, data=data,
+                timeout=self.timeout,
             )
+            if data is not None:
+                # requests keeps the sent body on resp.request; drop that reference
+                resp.request.body = None
             self.session.execution_logs.append(
                 ExecutionLog(
                     timestamp=datetime.now(),
@@ -129,13 +156,18 @@ class HttpClient:
                     action=f"{method} {path}",
                     target=None,
                     outcome="OK" if resp.ok else "FAILED",
-                    reason=None if resp.ok else resp.text[:120],
+                    # secret-bearing requests: the body may be echoed back, so never log it
+                    reason=None if resp.ok else (
+                        f"HTTP {resp.status_code}" if data is not None else resp.text[:120]
+                    ),
                     http={"status": resp.status_code},
                 )
             )
             return resp
 
         except Exception as e:
+            if data is not None and getattr(e, "request", None) is not None:
+                e.request.body = None
             self.session.execution_logs.append(
                 ExecutionLog(
                     timestamp=datetime.now(),
@@ -207,6 +239,14 @@ class BankService:
         return True
 
 
+def account_password(creds: dict) -> Secret:
+    """Root creds carry a Secret under "Password"; sheet rows carry ciphertext under "EncPassword"."""
+    password = creds.get("Password")
+    if isinstance(password, Secret):
+        return password
+    return Secret.from_cipher(creds.get("EncPassword"), "Password")
+
+
 # =========================
 # Login service (used everywhere)
 # =========================
@@ -222,19 +262,35 @@ class LoginService:
             self.session.http.get(path=logout_path)
         self.session.clear()
 
-    def _call_login_api(self, creds: dict[str, int | str]):
+    def _call_login_api(self, creds: dict, password: Secret):
         login_path = os.environ.get("LOGIN_PATH")
         login_payload = {
             "clientId": creds.get("ClientId"),
             "username": creds.get("Username"),
-            "password": creds.get("Password"),
         }
-        return self.session.http.post(path=login_path, json=login_payload)
+        # decrypted only here, wiped by post_secret right after the request
+        secrets = reveal_all(self.session.key, {"password": password})
+        return self.session.http.post_secret(login_path, login_payload, secrets)
 
-    def login(self, creds: dict[str, int | str]) -> str:
+    def login(self, creds: dict, password_override: Secret | None = None) -> str:
         self.session.clear()
-        # Todo: decryppt creds and Mpin  in future
-        login = self._call_login_api(creds)
+        try:
+            login = self._call_login_api(creds, password_override or account_password(creds))
+        except DecryptionError as e:
+            # nothing was sent, so no lockout risk
+            self.session.execution_logs.append(
+                ExecutionLog(
+                    timestamp=datetime.now(),
+                    batch_id=self.session.batch_id,
+                    user_identifier=creds.get("Username"),
+                    step="CREDENTIAL",
+                    action="DECRYPT",
+                    target=None,
+                    outcome="SKIPPED",
+                    reason=str(e),
+                )
+            )
+            return LoginResult.INVALID
 
         # invalid password
         if login.status_code == 401:
@@ -300,7 +356,7 @@ class LoginService:
             host_id=creds.get("HostId"),
             crn=creds.get("CRN"),
             kitta=_nearest_10_up(raw_kitta),
-            mpin=creds.get("MPin"),
+            mpin=Secret.from_cipher(creds.get("EncMPin"), "MPin"),
             price_up_limit=_int_or_default(creds.get("PriceUpLimit"), default_price_up_limit),
             email=creds.get("Email"),
             username=creds.get("Username"),
@@ -353,35 +409,56 @@ class PasswordChangeHandler:
         self.session = session
         self.login_service = login_service
 
-    def _change_password(self, old_pw, new_pw):
+    def _change_password(self, old_pw: Secret, new_pw: Secret) -> bool:
         pw_change_path = os.environ.get("PW_CHANGE_PATH")
-        # BUG report --> RESOLVED
-        payload = {
-            "oldPassword": old_pw,
-            "newPassword": new_pw,
-            "confirmPassword": new_pw,
-        }
-        self.session.http.post(path=pw_change_path, json=payload)
+        secrets = reveal_all(
+            self.session.key,
+            {"oldPassword": old_pw, "newPassword": new_pw, "confirmPassword": new_pw},
+        )
+        resp = self.session.http.post_secret(pw_change_path, {}, secrets)
+        return resp.ok
 
-    def recover_login(self, creds: dict[str, int | str]):
+    def _log_failure(self, creds, action, reason):
+        self.session.execution_logs.append(
+            ExecutionLog(
+                timestamp=datetime.now(),
+                batch_id=self.session.batch_id,
+                user_identifier=creds.get("Username"),
+                step="FORCE",
+                action=action,
+                target=None,
+                outcome="FAILED",
+                reason=reason,
+            )
+        )
+
+    def recover_login(self, creds: dict):
         """
         Flow:
         pw-change -> login -> pw-change -> login
         All operations mutate the SAME SessionContext object.
+        The creds dict is never modified; passwords stay ciphertext until each request.
         """
-        original_password = creds["Password"]
-        temp_pw = "Temp#99"
+        original_password = account_password(creds)
+        temp_pw = Secret.from_plain(os.environ["TEMP_PASSWORD"])
 
-        # change to temp password (uses current JWT)
-        self._change_password(original_password, temp_pw)
-        creds["Password"] = temp_pw
+        try:
+            # change to temp password (uses current JWT)
+            if not self._change_password(original_password, temp_pw):
+                self._log_failure(creds, "PW_TO_TEMP", "change to temp password rejected")
+                return LoginResult.INVALID
 
-        # login with temp password (updates SAME session.jwt)
-        self.login_service.login(creds)
+            # login with temp password (updates SAME session.jwt)
+            self.login_service.login(creds, password_override=temp_pw)
 
-        # change back to original password (uses new JWT)
-        self._change_password(temp_pw, original_password)
-        creds["Password"] = original_password
+            # change back to original password (uses new JWT)
+            if not self._change_password(temp_pw, original_password):
+                # account is now on the temp password; owner must be told
+                self._log_failure(creds, "PW_RESTORE", "ACCOUNT LEFT ON TEMP PASSWORD")
+                return LoginResult.INVALID
+        except DecryptionError as e:
+            self._log_failure(creds, "PW_DECRYPT", str(e))
+            return LoginResult.INVALID
 
         # final login (updates SAME session.jwt again)
         return self.login_service.login(creds)
@@ -453,7 +530,7 @@ class GoogleSheets:
         self.sheet = self.client.open_by_key(os.environ["SPREADSHEET_ID"])
 
     def get_users(self):
-        ws = self.sheet.worksheet("Credentials")
+        ws = self.sheet.worksheet("Encrypted_Credentials")
         values = ws.get_all_records(numericise_ignore=["all"])
         return values
 
@@ -538,7 +615,24 @@ class BaseTask:
     def execute(self, obj):
         payload = self.build_payload(obj)
         url = self.resolve_endpoint(obj)
-        self.session.http.post(path=url, json=payload)
+        try:
+            # MPIN decrypted only now, wiped by post_secret right after the request
+            secrets = reveal_all(self.session.key, {"transactionPIN": self.session.user.mpin})
+        except DecryptionError as e:
+            self.session.execution_logs.append(
+                ExecutionLog(
+                    timestamp=datetime.now(),
+                    batch_id=self.session.batch_id,
+                    user_identifier=self.session.user.username,
+                    step="CREDENTIAL",
+                    action="DECRYPT",
+                    target=obj.get("companyShareId"),
+                    outcome="SKIPPED",
+                    reason=str(e),
+                )
+            )
+            return
+        self.session.http.post_secret(url, payload, secrets)
 
     def build_payload(self, obj):
         raise NotImplementedError
@@ -572,7 +666,6 @@ class IPOTask(BaseTask):
             "accountTypeId": user.account_type_id,
             "appliedKitta": user.kitta,
             "crnNumber": user.crn,
-            "transactionPIN": user.mpin,
             "companyShareId": obj.get("companyShareId"),
             "bankId": user.bank_id,
         }
@@ -592,7 +685,6 @@ class RightShareTask(BaseTask):
             "accountTypeId": user.account_type_id,
             "appliedKitta": user.kitta,
             "crnNumber": user.crn,
-            "transactionPIN": user.mpin,
             "companyShareId": obj.get("companyShareId"),
             "bankId": user.bank_id,
         }
@@ -803,9 +895,14 @@ def run():
 
     try:
         batch.status = "RUNNING"
+        # fail fast before touching any account
+        session.key = load_private_key()
+        if not os.environ.get("TEMP_PASSWORD"):
+            raise RuntimeError("TEMP_PASSWORD is not set")
+
         root_creds = {
             "ClientId": int(os.environ["root_clientId"]),
-            "Password": os.environ["root_password"],
+            "Password": Secret.from_plain(os.environ["root_password"]),
             "Username": os.environ["root_username"],
         }
 
@@ -824,6 +921,7 @@ def run():
         pw_handler = PasswordChangeHandler(session=session, login_service=login_service)
 
         for host, accounts in hosts:
+            # based on the host details we will setup the mailer because each act host can have many service account
             for user in accounts:
                 try:
                     # Decrypt before login

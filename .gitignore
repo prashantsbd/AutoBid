@@ -10,4 +10,4 @@ Context.txt
 credential_decryptor.py
 encrypt_sheet.py
 CLAUDE.md
-
+.claudeignore

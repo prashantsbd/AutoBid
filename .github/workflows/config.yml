@@ -12,6 +12,7 @@ defaults:
 jobs:
     IPOFiller:
         runs-on: ubuntu-latest
+        timeout-minutes: 30
 
         strategy:
             matrix:
@@ -31,6 +32,7 @@ jobs:
             LOGIN_PATH : ${{ secrets.LOGIN_PATH }}
             LOGOUT_PATH : ${{ secrets.LOGOUT_PATH }}
             PW_CHANGE_PATH : ${{ secrets.PW_CHANGE_PATH }}
+            TEMP_PASSWORD : ${{ secrets.TEMP_PASSWORD }}
             DEFAULT_TASK_PATH : ${{ secrets.DEFAULT_TASK_PATH }}
             REAPPLY_TASK_PATH : ${{ secrets.REAPPLY_TASK_PATH }}
             root_clientId : ${{ secrets.root_clientId }}
@@ -56,6 +58,8 @@ jobs:
             SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
             GCP_CREDENTIALS_B64: ${{ secrets.GCP_CREDENTIALS_B64 }}
             TZ: 'Asia/Kathmandu'
+            HTTP_CONNECT_TIMEOUT: '10'   # not a secret: seconds to connect to MeroShare
+            HTTP_READ_TIMEOUT: '60'      # not a secret: seconds to wait for a response
 
         steps:
             - name: checkout repo into runner
