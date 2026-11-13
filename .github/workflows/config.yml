@@ -61,15 +61,21 @@ jobs:
             HTTP_CONNECT_TIMEOUT: '10'   # not a secret: seconds to connect to MeroShare
             HTTP_READ_TIMEOUT: '60'      # not a secret: seconds to wait for a response
 
+            # SMTP mailer (Gmail App Password). Only the login and the owner address are secrets.
+            SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+            SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+            SMTP_FROM_EMAIL: ${{ secrets.SMTP_USERNAME }}   # same as login so Gmail doesn't rewrite From
+            MAIL_OWNER_EMAIL: ${{ secrets.MAIL_OWNER_EMAIL }}
+            MAIL_ENABLED: 'false'        # flip to 'true' once the mailer code is merged and tested
+            SMTP_HOST: 'smtp.gmail.com'
+            SMTP_PORT: '587'
+            SMTP_SECURITY: 'starttls'
+            SMTP_FROM_NAME: 'IPOAutoApply'
+            SMTP_TIMEOUT: '20'
+
         steps:
             - name: checkout repo into runner
               uses: actions/checkout@v5
-
-            - name: Setup Chrome
-              uses: browser-actions/setup-chrome@v2
-
-            - name: Setup Chromedriver
-              uses: nanasess/setup-chromedriver@v2
 
             - name: set-up python base environment
               uses: actions/setup-python@v5
