@@ -197,6 +197,7 @@ class LoginResult:
     FORCE_PW_CHANGE = "force_pw_change"
     EXPIRED = "expired"
     IMMATURE = "immature"
+    PASSWORD_STUCK = "password_stuck"  # forced change could not be rotated back; account is on TEMP_PASSWORD
 
 
 class BankService:
@@ -455,7 +456,7 @@ class PasswordChangeHandler:
             if not self._change_password(temp_pw, original_password):
                 # account is now on the temp password; owner must be told
                 self._log_failure(creds, "PW_RESTORE", "ACCOUNT LEFT ON TEMP PASSWORD")
-                return LoginResult.INVALID
+                return LoginResult.PASSWORD_STUCK
         except DecryptionError as e:
             self._log_failure(creds, "PW_DECRYPT", str(e))
             return LoginResult.INVALID
@@ -927,8 +928,14 @@ def run():
                     # Decrypt before login
                     result = login_service.login(user)
                     if result == LoginResult.FORCE_PW_CHANGE:
-                        if pw_handler.recover_login(user) != LoginResult.SUCCESS:
-                            print(f"Exception raised for user: {user.get('User')}")
+                        recovery_result = pw_handler.recover_login(user)
+                        if recovery_result == LoginResult.PASSWORD_STUCK:
+                            # paused: the user must reset their MeroShare password (policy.md 3.4)
+                            print(f"Account left on temporary password: {user.get('User')}")
+                            batch.users_failed += 1
+                            continue
+                        if recovery_result != LoginResult.SUCCESS:
+                            print(f"Password recovery failed for user: {user.get('User')}")
                             batch.users_failed += 1
                             continue
 
