@@ -26,28 +26,28 @@ def sample_reports() -> list:
     first_host = HostReport("Anjali Shrestha")
     first_host.add_issue("Sample Upper Hydro Ltd.", "IPO", "Ordinary shares · min 10 units @ NPR 100", "2026/11/20")
     first_host.add_issue("Trial Microfinance Ltd.", "Right share", "Reserved · NPR 100 per unit", "2026/11/27")
-    first_host.application("Anjali Shrestha", "1301000000006021", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "applied")
-    first_host.password_refreshed("Rohan Shrestha", "1301000000001184")
-    first_host.application("Rohan Shrestha", "1301000000001184", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "applied")
-    first_host.application("Rohan Shrestha", "1301000000001184", "Trial Microfinance Ltd.", "Right share", 30, 3000, "reapplied")
-    first_host.password_reset_stuck("Kiran Maharjan", "1301000000009352")
-    first_host.login_problem("Sunita Maharjan", "1301000000004476", "expired")
-    first_host.application("Pooja Rai", "1301000000002690", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "failed",
+    first_host.application("Anjali Shrestha", "00006021", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "applied")
+    first_host.password_refreshed("Rohan Shrestha", "00001184")
+    first_host.application("Rohan Shrestha", "00001184", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "applied")
+    first_host.application("Rohan Shrestha", "00001184", "Trial Microfinance Ltd.", "Right share", 30, 3000, "reapplied")
+    first_host.password_reset_stuck("Kiran Maharjan", "00009352")
+    first_host.login_problem("Sunita Maharjan", "00004476", "expired")
+    first_host.application("Pooja Rai", "00002690", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "failed",
                            note="Submission error")
     # hidden from the email: nothing applicable / still in process from an earlier batch
-    first_host.account_checked("Dinesh Rai", "1301000000007713")
-    first_host.application("Asha Gurung", "1301000000005538", "Older Hydro Ltd.", "IPO", 10, 1000, "inProcess")
+    first_host.account_checked("Dinesh Rai", "00007713")
+    first_host.application("Asha Gurung", "00005538", "Older Hydro Ltd.", "IPO", 10, 1000, "inProcess")
 
     second_host = HostReport("Bishal Karki")
     second_host.add_issue("Sample Upper Hydro Ltd.", "IPO", "Ordinary shares · min 10 units @ NPR 100", "2026/11/20")
-    second_host.password_reset_stuck("Bishal Karki", "1301000000003317")
-    second_host.password_reset_stuck("Sarita Karki", "1301000000008064")
-    second_host.application("Aayush Karki", "1301000000005129", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "applied")
+    second_host.password_reset_stuck("Bishal Karki", "00003317")
+    second_host.password_reset_stuck("Sarita Karki", "00008064")
+    second_host.application("Aayush Karki", "00005129", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "applied")
 
     # no stuck accounts: contributes nothing to the team alert
     third_host = HostReport("Nirmala Joshi")
     third_host.add_issue("Sample Upper Hydro Ltd.", "IPO", "Ordinary shares · min 10 units @ NPR 100", "2026/11/20")
-    third_host.application("Nirmala Joshi", "1301000000006650", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "applied")
+    third_host.application("Nirmala Joshi", "00006650", "Sample Upper Hydro Ltd.", "IPO", 10, 1000, "applied")
 
     return [first_host, second_host, third_host]
 

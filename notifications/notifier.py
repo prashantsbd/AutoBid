@@ -78,7 +78,7 @@ def _team_text(alert_data: dict, account_count: int) -> str:
     ]
     for host_entry in alert_data["hosts"]:
         lines += ["", f"{host_entry['host_name']} ({_contact_text(host_entry)})"]
-        lines += [f"  - {account['name']} (BOID ***{account['boid']})" for account in host_entry["accounts"]]
+        lines += [f"  - {account['name']} (Username ****{account['username']})" for account in host_entry["accounts"]]
     lines += [
         "",
         "Follow up: each user must reset their MeroShare password and update it in the app. "
@@ -93,7 +93,7 @@ def _team_html(alert_data: dict, account_count: int) -> str:
         f'<div style="font-weight:bold;">{escape(host_entry["host_name"])}</div>'
         f'<div style="font-size:12px;color:#5A6B7D;">{escape(_contact_text(host_entry))}</div>'
         '<ul style="margin:6px 0 0 0;padding-left:18px;">'
-        + "".join(f"<li>{escape(account['name'])} (BOID ***{escape(account['boid'])})</li>"
+        + "".join(f"<li>{escape(account['name'])} (Username ****{escape(account['username'])})</li>"
                   for account in host_entry["accounts"])
         + "</ul></div>"
         for host_entry in alert_data["hosts"]

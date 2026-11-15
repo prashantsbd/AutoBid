@@ -6,7 +6,7 @@ styles, fluid 600px card (max-width + MSO ghost table) so it stays readable
 on phones even when a client strips the <style> block.
 
 No external images or fonts on purpose: they get blocked and hurt spam scores.
-Only the last 4 BOID digits are ever rendered.
+Only the last 3 characters of the MeroShare username are ever rendered (****234).
 """
 
 from html import escape
@@ -61,8 +61,9 @@ ISSUE_TYPE = {
 PASSWORD_ACTION_STATUSES = {"invalid", "password_stuck"}
 
 
-def _mask_boid(boid) -> str:
-    return "***" + str(boid or "")[-4:]
+def _mask_username(username) -> str:
+    # Fixed 4 stars regardless of length, so the mask doesn't reveal how long the username is.
+    return "****" + str(username or "")[-3:]
 
 
 def _initials(name: str) -> str:
@@ -196,7 +197,7 @@ def _account_block(account, is_last):
           <td width="40" valign="middle" style="width:40px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td width="40" height="40" align="center" valign="middle" bgcolor="#EEF2F6" style="width:40px;height:40px;background:#EEF2F6;border-radius:999px;font-family:{FONT};font-size:13px;font-weight:bold;color:#33424F;">{escape(_initials(account["name"]))}</td></tr></table></td>
           <td valign="middle" style="padding-left:12px;font-family:{FONT};">
             <div style="font-size:14px;line-height:22px;font-weight:bold;color:#0F2233;mso-line-height-rule:exactly;">{escape(account["name"])}</div>
-            <div style="font-size:12px;line-height:18px;color:#5A6B7D;mso-line-height-rule:exactly;">BOID {escape(_mask_boid(account.get("boid")))}</div>
+            <div style="font-size:12px;line-height:18px;color:#5A6B7D;mso-line-height-rule:exactly;">Username {escape(_mask_username(account.get("username")))}</div>
           </td>
         </tr></table>
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td class="ind" style="padding-left:52px;">
@@ -373,7 +374,7 @@ def render_text(report: dict) -> str:
                   for issue in report["issues"]]
     lines += ["", "NEEDS ATTENTION"]
     for account in attention_accounts(report):
-        lines.append(f'- {account["name"]} (BOID {_mask_boid(account.get("boid"))})')
+        lines.append(f'- {account["name"]} (Username {_mask_username(account.get("username"))})')
         if account.get("status") in ACCOUNT_STATUS:
             label, _, _, message = ACCOUNT_STATUS[account["status"]]
             lines.append(f"    {label}: {message}")

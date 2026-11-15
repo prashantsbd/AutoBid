@@ -12,7 +12,7 @@ email at the end of the run with notify_team(team_alert), instead of one per hos
         team_alert.add_host_report(report, host_id=host.id, host_email=host.email, host_phone=host.phone)
     notify_team(team_alert)                             # once, after all hosts
 
-No passwords are ever stored here; only names, last 4 BOID digits and the
+No passwords are ever stored here; only names, the last 3 characters of the username and the
 host's contact details so the team can follow up.
 """
 
@@ -32,7 +32,7 @@ class TeamAlert:
                         host_email: str = "", host_phone: str = "") -> None:
         """Keep only this host's stuck accounts. Hosts with none are not stored."""
         stuck_accounts = [
-            {"name": account["name"], "boid": account["boid"]} for account in report.stuck_accounts()
+            {"name": account["name"], "username": account["username"]} for account in report.stuck_accounts()
         ]
         if not stuck_accounts:
             return
@@ -44,8 +44,8 @@ class TeamAlert:
             "host_phone": host_phone or "",
             "accounts": [],
         })
-        known_boids = {account["boid"] for account in host_entry["accounts"]}
-        host_entry["accounts"] += [account for account in stuck_accounts if account["boid"] not in known_boids]
+        known_usernames = {account["username"] for account in host_entry["accounts"]}
+        host_entry["accounts"] += [account for account in stuck_accounts if account["username"] not in known_usernames]
 
     def has_alerts(self) -> bool:
         return bool(self._hosts_by_key)

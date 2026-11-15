@@ -79,10 +79,10 @@ After each run, every host (the person managing a group of accounts) gets one em
 | **Paused**: a login problem (wrong password, expired, immature account), an account left on the temporary password (section 3), or an application that failed | |
 | **Password refreshed**: MeroShare forced a password change and the service set it back to the user's same password. The account keeps applying; the host is advised to set a new password and update it in the app | |
 
-- Accounts left on the temporary password are also collected across all hosts. At the end of the run the team gets **one** alert for the whole batch, not one per host. It is grouped by host and contains the host's contact details, account names and last 4 BOID digits, never a password. This lets someone follow up before the next run.
+- Accounts left on the temporary password are also collected across all hosts. At the end of the run the team gets **one** alert for the whole batch, not one per host. It is grouped by host and contains the host's contact details, account names and the last 3 characters of the MeroShare username, never a password. This lets someone follow up before the next run.
 - The email always states the total, for example "5 of your 7 accounts need attention", so the host knows every account was checked.
 - If no account needs attention, no email is sent for that run.
-- The email never contains credentials. It shows the account holder's name and only the last 4 digits of the BOID.
+- The email never contains credentials. It shows the account holder's name and only the last 3 characters of the MeroShare username, after four asterisks (for example `****021`).
 - The email goes only to the host's address on record. Hosts don't receive information about other hosts' accounts.
 
 ## 6. Open items before the T&S
