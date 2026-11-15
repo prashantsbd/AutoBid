@@ -24,20 +24,43 @@
 - **Limitation:** the runtime (Python, the TLS library) can make internal copies that we cannot wipe. The runner is a short-lived process on a disposable cloud machine, and that memory is gone when the run ends.
 - If a credential cannot be decrypted, no login is attempted for that account. The account is skipped and marked for the owner to update.
 
-## 3. Forced password change by MeroShare
+## 3. Forced password change by MeroShare (password rotation)
 
-MeroShare sometimes requires a password change (for example, when a password has expired). In that case the service needs the user's consent to do the following, automatically:
+### 3.1 Background
+
+MeroShare may require a user to change their password before they can continue, for example when the password has expired under MeroShare's password policy. If the service did not respond to this requirement, the account could not log in and no applications could be submitted until the user acted.
+
+### 3.2 Authority granted to the service
+
+By enabling auto-apply, the user **authorizes the service to carry out a password rotation on their MeroShare account on their behalf** whenever MeroShare requires a password change during an automated run. The rotation consists of the following steps, performed automatically and without asking the user at that moment:
 
 1. Change the account password to a **temporary password** that the service controls.
 2. Log in with the temporary password.
-3. Change the password **back to the user's existing password**.
+3. Change the password **back to the user's existing password**, restoring the account to its prior, known state.
 4. Log in again and continue with the application.
 
-Consequences the user should agree to:
-- For a few seconds the account's password is the temporary one.
-- If step 3 fails (network error, MeroShare rejects the change), **the account stays on the temporary password**. The failure is logged, and the account owner must be told to reset their password.
-- The user's password does not actually change. The service keeps the existing password so the user doesn't have to update it in the app.
-- The temporary password is held as a runner secret (environment variable). It never appears in logs or in the code repository.
+The service uses this authority only when MeroShare requires a password change during a run, and only to restore the user's existing password. It does not use it to set a password of its own choosing permanently, or for any other purpose.
+
+### 3.3 Effect on MeroShare's mandatory password change
+
+The user acknowledges and accepts the following:
+
+- **The purpose of MeroShare's forced change is not achieved.** After a successful rotation, MeroShare records that the password was changed and stops requiring a change. However, the password in effect is the same as before. The rotation therefore satisfies MeroShare's requirement procedurally but does not produce a new password.
+- **Manual logins are unaffected.** Because MeroShare treats the password as changed, the user can keep logging in manually (on the MeroShare website or app) with their existing password, and MeroShare will not prompt for another change until its policy requires one again.
+- **Responsibility for real password changes remains with the user.** The service does not replace the security benefit of a genuine password change. After a rotation the user is notified ("Password refreshed") and advised to set a new password in MeroShare and update it in the app. Whether and when to do so is the user's decision and responsibility.
+
+### 3.4 Risk of an incomplete rotation
+
+- For a few seconds during the rotation the account's password is the temporary one.
+- If step 3 fails (for example a network error, or MeroShare rejecting the change), **the account remains on the temporary password**. The likelihood is low, but it cannot be ruled out.
+- In that case the account is paused, the failure is logged, the user is told in their run report ("Reset needed") to reset their MeroShare password through MeroShare's own reset process and update it in the app, and the service team is alerted in the end-of-run team alert so it can follow up.
+- Until the user resets their password, they may be unable to log in to MeroShare manually with their usual password.
+
+### 3.5 Safeguards
+
+- The temporary password is held only as a runner secret (environment variable). It never appears in logs, notifications, spreadsheets or the code repository, and it is never shared with the user or with hosts.
+- The user's existing password is handled as described in section 2: it is decrypted only for the request that needs it and wiped afterwards.
+- The service does not retry a failed rotation within the same run, to avoid locking the account (see section 4).
 
 ## 4. Failures and account safety
 
@@ -45,9 +68,28 @@ Consequences the user should agree to:
 - An account that fails (wrong password, expired account, missing bank link, decryption failure) is skipped. Other accounts are still processed.
 - We keep only the minimum operational records: timestamp, account username, step, outcome and a short reason. We don't keep credentials, and we don't keep portfolio data unless a feature needs it.
 
-## 5. Open items before the T&S
+## 5. Run report emails
+
+After each run, every host (the person managing a group of accounts) gets one email for their own accounts only. To keep it short and useful, it lists account-level details **only for accounts that need the host's attention**:
+
+| Shown in the email | Not shown |
+|---|---|
+| An application was **applied** in this run | No open issue applies to the account |
+| An application was **reapplied** (the earlier attempt could not lock the amount: insufficient balance) | An application still **in process** from an earlier run (not repeated every day) |
+| **Paused**: a login problem (wrong password, expired, immature account), an account left on the temporary password (section 3), or an application that failed | |
+| **Password refreshed**: MeroShare forced a password change and the service set it back to the user's same password. The account keeps applying; the host is advised to set a new password and update it in the app | |
+
+- Accounts left on the temporary password are also collected across all hosts. At the end of the run the team gets **one** alert for the whole batch, not one per host. It is grouped by host and contains the host's contact details, account names and last 4 BOID digits, never a password. This lets someone follow up before the next run.
+- The email always states the total, for example "5 of your 7 accounts need attention", so the host knows every account was checked.
+- If no account needs attention, no email is sent for that run.
+- The email never contains credentials. It shows the account holder's name and only the last 4 digits of the BOID.
+- The email goes only to the host's address on record. Hosts don't receive information about other hosts' accounts.
+
+## 6. Open items before the T&S
 
 - [ ] Notify the owner automatically when an account is skipped or left on the temporary password.
 - [ ] Define a key rotation procedure, and what happens to stored ciphertext when the key is rotated.
 - [ ] Require password rotation every 365 days (from the design notes).
+- [ ] Decide whether a user can opt out of automatic password rotation (section 3.2). If they opt out, a forced change would pause the account until the user changes the password themselves.
+- [ ] Have the section 3 authorization and acknowledgements captured as explicit consent in the app (for example a checkbox at sign-up), and record when consent was given.
 - [ ] Decide on data retention periods for execution logs.
