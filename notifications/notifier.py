@@ -21,7 +21,9 @@ from notifications.mailer import mail_enabled, send_mail
 from notifications.run_report import BRAND, has_attention, render_html, render_text, subject
 from notifications.team_alert import TeamAlert
 
-_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# Exactly one plain address. Sheet values like "x,evil@a.com" or '"a"<evil@a.com>'
+# would otherwise be parsed by the email library as extra recipients.
+_EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 
 # One mail per (kind, recipient, run key): guards against a retry loop mailing twice.
 _sent_keys = set()
@@ -41,10 +43,9 @@ def _deliver_once(sent_key: tuple, recipient: str, mail_subject: str, html: str,
     return "sent" if delivered else "failed"
 
 
-def notify_host(host_email: str, report: HostReport, force: bool = False) -> str:
-    """force=True bypasses MAIL_ENABLED (preview/tests only)."""
+def notify_host(host_email: str, report: HostReport) -> str:
     try:
-        if not force and not mail_enabled():
+        if not mail_enabled():
             return "skipped:disabled"
         recipient = _valid_recipient(host_email)
         if not recipient:
@@ -115,12 +116,12 @@ def _team_html(alert_data: dict, account_count: int) -> str:
     )
 
 
-def notify_team(team_alert: TeamAlert, team_email: str = None, force: bool = False) -> str:
+def notify_team(team_alert: TeamAlert) -> str:
     """Call once at the end of the run. Never includes any password."""
     try:
-        if not force and not mail_enabled():
+        if not mail_enabled():
             return "skipped:disabled"
-        recipient = _valid_recipient(team_email or os.getenv("MAIL_OWNER_EMAIL"))
+        recipient = _valid_recipient(os.getenv("MAIL_OWNER_EMAIL"))
         if not recipient:
             return "skipped:no_recipient"
         if not team_alert.has_alerts():

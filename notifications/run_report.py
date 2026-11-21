@@ -26,6 +26,8 @@ ACCOUNT_STATUS = {
     "password_stuck": ("Reset needed", "#FDE8E8", "#B42318",
                        "MeroShare forced a password change and we couldn’t switch it back to yours. "
                        "Reset your MeroShare password, then update it in the app. Our team has been notified."),
+    "run_error": ("Not checked", "#EEF2F6", "#33424F",
+                  "We couldn’t check this account today due to a technical issue. It’ll be retried next run."),
 }
 
 # Non-blocking notice (the account still applied), shown as a light-orange
@@ -242,7 +244,9 @@ def preheader(report: dict) -> str:
 def subject(report: dict) -> str:
     # Unique per host + run time. Same subject => Gmail threads the mails and hides
     # repeated sections (company names) behind "show trimmed content".
-    return f'IPO run report · {report["host_name"]} · {report["run_at"]}'
+    # host_name comes from the sheet: strip control characters (CR/LF would break the header).
+    host_name = " ".join("".join(char if char.isprintable() else " " for char in report["host_name"]).split())
+    return f'IPO run report · {host_name} · {report["run_at"]}'
 
 
 def render_html(report: dict) -> str:
@@ -282,7 +286,6 @@ def render_html(report: dict) -> str:
 <style>
   body{{margin:0;padding:0;width:100%!important;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;}}
   table{{border-collapse:collapse;mso-table-lspace:0;mso-table-rspace:0;}}
-  a{{color:#0B5FA5;text-decoration:underline;}}
   @media only screen and (max-width:620px){{
     .outer{{padding:12px 8px!important;}}
     .px{{padding-left:18px!important;padding-right:18px!important;}}
@@ -291,7 +294,6 @@ def render_html(report: dict) -> str:
     .tile{{padding:12px 10px!important;}}
     .row-l{{display:block!important;width:100%!important;}}
     .row-r{{display:block!important;width:100%!important;text-align:left!important;padding:8px 0 0 0!important;}}
-    .row-r table{{float:none!important;margin-left:0!important;}}
     .ind{{padding-left:0!important;}}
     .pillw{{width:96px!important;}}
     .pill{{font-size:11px!important;padding:5px 6px!important;}}
@@ -370,8 +372,9 @@ def render_text(report: dict) -> str:
     ]
     if report.get("issues"):
         lines += ["", "ISSUES IN THIS BATCH"]
-        lines += [f'- {issue["type"]}: {issue["name"]} ({issue.get("detail", "")}), closes {issue.get("closes", "-")}'
-                  for issue in report["issues"]]
+        for issue in report["issues"]:
+            detail = f' ({issue["detail"]})' if issue.get("detail") else ""
+            lines.append(f'- {issue["type"]}: {issue["name"]}{detail}, closes {issue.get("closes", "-")}')
     lines += ["", "NEEDS ATTENTION"]
     for account in attention_accounts(report):
         lines.append(f'- {account["name"]} (Username {_mask_username(account.get("username"))})')

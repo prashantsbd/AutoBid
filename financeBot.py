@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 from utils import _int_or_default, _nearest_10_up
 from vault import DecryptionError, Secret, load_private_key, reveal_all, wipe, build_json_body
+from notifications import HostReport, TeamAlert, notify_host, notify_team
 
 
 load_dotenv()
@@ -88,6 +89,8 @@ class SessionContext:
         self.key = None  # RSA private key, loaded once in run()
         self.http = HttpClient(self)
         self.execution_logs: list[ExecutionLog] = []
+        # companyShareId -> {"share_per_unit", "close_date"} from company_path, filled by the affordability check
+        self.company_details_by_id: dict = {}
 
     def set_jwt(self, jwt: str):
         self.jwt = jwt
@@ -613,7 +616,8 @@ class BaseTask:
     def __init__(self, session: SessionContext):
         self.session = session
 
-    def execute(self, obj):
+    def execute(self, obj) -> tuple[bool, str | None]:
+        """Returns (submitted_ok, short note for the run report)."""
         payload = self.build_payload(obj)
         url = self.resolve_endpoint(obj)
         try:
@@ -632,8 +636,9 @@ class BaseTask:
                     reason=str(e),
                 )
             )
-            return
-        self.session.http.post_secret(url, payload, secrets)
+            return False, "PIN needs update"
+        resp = self.session.http.post_secret(url, payload, secrets)
+        return resp.ok, None if resp.ok else "Submission error"
 
     def build_payload(self, obj):
         raise NotImplementedError
@@ -672,6 +677,7 @@ class IPOTask(BaseTask):
         }
 
 
+# BUG TODO: the right share should retrive the kitta in right proper way a fix is necessary
 class RightShareTask(BaseTask):
     def build_payload(self, obj):
         user = self.session.user
@@ -841,19 +847,62 @@ class TaskFactory:
         # Management Decision - If the share price is less than the default low limit, we will allow the user to apply. Otherwise, we will check if the share price is within the user's price limit.
         # Don't ask everything from user the management forcely determines the lowest price limit to which system works
         # No need to bind it with user session context because it's system level decision and not user level decision. So, we can use the environment variable directly.
-        return  int(os.environ['default_price_low_limit']) < int(company_resp["sharePerUnit"]) <= session.user.price_up_limit
+        share_per_unit = int(company_resp["sharePerUnit"])
+        # reused for the run report (amount, close date): no extra request
+        session.company_details_by_id[company_id] = {
+            "share_per_unit": share_per_unit,
+            "close_date": company_resp.get("maxIssueCloseDateStr") or "-",
+        }
+        return int(os.environ['default_price_low_limit']) < share_per_unit <= session.user.price_up_limit
 
 
 class TaskExecutor:
     def __init__(self, session: SessionContext):
         self.session = session
 
-    def execute(self):
+    def execute(self) -> list[dict]:
+        """Runs every applicable task and returns one outcome per submitted
+        application (skipped issues return nothing, as the run report hides them)."""
+        outcomes = []
         objects = self._fetch_objects()
         for obj in objects:
             task = TaskFactory.resolve(obj, self.session)
-            if task:
-                task.execute(obj)
+            if not task:
+                continue
+            try:
+                submitted_ok, note = task.execute(obj)
+            except Exception as e:
+                # keep earlier outcomes; a timeout may still have gone through, so don't claim it failed outright
+                self.session.execution_logs.append(
+                    ExecutionLog(
+                        timestamp=datetime.now(),
+                        batch_id=self.session.batch_id,
+                        user_identifier=self.session.user.username if self.session.user else None,
+                        step="APPLY",
+                        action="EXECUTE_TASK",
+                        target=obj.get("companyShareId"),
+                        outcome="FAILED",
+                        reason=type(e).__name__,
+                    )
+                )
+                submitted_ok, note = False, "Not confirmed, check MeroShare"
+            if submitted_ok:
+                result = "reapplied" if obj.get("action") == "reapply" else "applied"
+            else:
+                result = "failed"
+            units = self.session.user.kitta or 0
+            company_details = self.session.company_details_by_id.get(obj["companyShareId"], {})
+            share_per_unit = company_details.get("share_per_unit", 0)
+            outcomes.append({
+                "company": obj.get("companyName") or obj.get("scrip") or str(obj["companyShareId"]),
+                "issue_type": "Right share" if isinstance(task, RightShareTask) else "IPO",
+                "units": units,
+                "amount": units * share_per_unit,
+                "result": result,
+                "note": note,
+                "close_date": company_details.get("close_date", "-"),
+            })
+        return outcomes
 
     def _fetch_objects(self):
         applicable_payload = {
@@ -888,11 +937,104 @@ class TaskExecutor:
 # =========================
 
 
+# login result -> run report status for accounts that stop at login
+REPORT_STATUS_BY_LOGIN_RESULT = {
+    LoginResult.INVALID: "invalid",
+    LoginResult.EXPIRED: "expired",
+    LoginResult.IMMATURE: "immature",
+}
+
+
+def _masked_account_label(account_name, username) -> str:
+    """For console/CI output only (CI logs may be public). Name: first 4 chars + "***"
+    (shorter names as-is). Username: "****" + last 2. Missing values stay blank."""
+    name = str(account_name or "").strip()
+    name_part = f"{name[:4]}***" if len(name) >= 4 else name
+    username = str(username or "").strip()
+    username_part = f"(****{username[-2:]})" if username else ""
+    return " ".join(part for part in (name_part, username_part) if part)
+
+
+def _log_notify(session: SessionContext, action: str, target, outcome: str):
+    # outcome is a short status string ("sent", "skipped:no_recipient", ...); never an address
+    session.execution_logs.append(
+        ExecutionLog(
+            timestamp=datetime.now(),
+            batch_id=session.batch_id,
+            user_identifier=None,
+            step="NOTIFY",
+            action=action,
+            target=str(target) if target is not None else None,
+            outcome="OK" if outcome == "sent" else ("FAILED" if outcome == "failed" else "SKIPPED"),
+            reason=outcome,
+        )
+    )
+
+
+def _process_account(user: dict, report: HostReport, session: SessionContext,
+                     login_service: LoginService, pw_handler: PasswordChangeHandler,
+                     batch: BatchLog):
+    """One service account: login -> (forced pw recovery) -> apply, recording
+    exactly one outcome in the host's run report. Never raises, so one
+    account's failure can't stop the others."""
+    account_name = user.get("User") or user.get("Username")
+    username = user.get("Username")
+    report.account_checked(account_name, username)
+    try:
+        result = login_service.login(user)
+        if result == LoginResult.FORCE_PW_CHANGE:
+            result = pw_handler.recover_login(user)
+            if result == LoginResult.PASSWORD_STUCK:
+                # paused: the user must reset their MeroShare password (policy.md 3.4)
+                print(f"Account left on temporary password: {_masked_account_label(user.get('User'), username)}")
+                report.password_reset_stuck(account_name, username)
+                batch.users_failed += 1
+                return
+            if result == LoginResult.SUCCESS:
+                report.password_refreshed(account_name, username)
+
+        if result != LoginResult.SUCCESS:
+            # INVALID / EXPIRED / IMMATURE (also when returned by the recovery's final login)
+            report.login_problem(account_name, username, REPORT_STATUS_BY_LOGIN_RESULT.get(result, "invalid"))
+            batch.users_failed += 1
+            return
+
+        for outcome in TaskExecutor(session).execute():
+            report.add_issue(outcome["company"], outcome["issue_type"], closes=outcome["close_date"])
+            report.application(account_name, username, outcome["company"], outcome["issue_type"],
+                               outcome["units"], outcome["amount"], outcome["result"], note=outcome["note"])
+        login_service.logout()
+        batch.users_processed += 1
+
+    except Exception as e:
+        # timeout, raise_for_status, unexpected response shape...: report it and move on
+        session.execution_logs.append(
+            ExecutionLog(
+                timestamp=datetime.now(),
+                batch_id=session.batch_id,
+                user_identifier=username,
+                step="RUNNER",
+                action="PROCESS_ACCOUNT",
+                target=None,
+                outcome="FAILED",
+                reason=type(e).__name__,
+            )
+        )
+        print(f"Account not checked due to {type(e).__name__}: {_masked_account_label(user.get('User'), username)}")
+        report.login_problem(account_name, username, "run_error")
+        batch.users_failed += 1
+        try:
+            login_service.logout()
+        except Exception:
+            session.clear()
+
+
 def run():
     gsm = GoogleSheets()
     batch = BatchLog(batch_id=str(uuid.uuid4()), started_at=datetime.now())
     session = SessionContext(batch.batch_id)
     login_service = LoginService(session)
+    team_alert = TeamAlert()
 
     try:
         batch.status = "RUNNING"
@@ -922,34 +1064,22 @@ def run():
         pw_handler = PasswordChangeHandler(session=session, login_service=login_service)
 
         for host, accounts in hosts:
-            # based on the host details we will setup the mailer because each act host can have many service account
-            for user in accounts:
-                try:
-                    # Decrypt before login
-                    result = login_service.login(user)
-                    if result == LoginResult.FORCE_PW_CHANGE:
-                        recovery_result = pw_handler.recover_login(user)
-                        if recovery_result == LoginResult.PASSWORD_STUCK:
-                            # paused: the user must reset their MeroShare password (policy.md 3.4)
-                            print(f"Account left on temporary password: {user.get('User')}")
-                            batch.users_failed += 1
-                            continue
-                        if recovery_result != LoginResult.SUCCESS:
-                            print(f"Password recovery failed for user: {user.get('User')}")
-                            batch.users_failed += 1
-                            continue
-
-                    elif result != LoginResult.SUCCESS:
-                        batch.users_failed += 1
-                        continue
-
-                    TaskExecutor(session).execute()
-                    login_service.logout()
-                    batch.users_processed += 1
-
-                finally:
-                    gsm.flush_execution_logs(session.execution_logs)
-                    session.execution_logs.clear()
+            # one run report per ActHost, sent after all of that host's accounts
+            report = HostReport(host.get("name") or f"Host {host.get('id')}")
+            try:
+                for user in accounts:
+                    try:
+                        _process_account(user, report, session, login_service, pw_handler, batch)
+                    finally:
+                        gsm.flush_execution_logs(session.execution_logs)
+                        session.execution_logs.clear()
+            finally:
+                # a missing/invalid host email is normal: notify_host returns "skipped:no_recipient"
+                _log_notify(session, "HOST_REPORT", host.get("id"), notify_host(host.get("email"), report))
+                team_alert.add_host_report(report, host_id=host.get("id"),
+                                           host_email=host.get("email"), host_phone=host.get("phone"))
+                gsm.flush_execution_logs(session.execution_logs)
+                session.execution_logs.clear()
 
         batch.status = "SUCCESS"
     except Exception as e:
@@ -958,8 +1088,14 @@ def run():
         raise
 
     finally:
-        batch.finished_at = datetime.now()
-        gsm.log_batch(batch)
+        # one team alert per batch, even if the batch stopped midway
+        _log_notify(session, "TEAM_ALERT", None, notify_team(team_alert))
+        try:
+            gsm.flush_execution_logs(session.execution_logs)
+        finally:
+            session.execution_logs.clear()
+            batch.finished_at = datetime.now()
+            gsm.log_batch(batch)
 
 
 if __name__ == "__main__":

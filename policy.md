@@ -76,7 +76,7 @@ After each run, every host (the person managing a group of accounts) gets one em
 |---|---|
 | An application was **applied** in this run | No open issue applies to the account |
 | An application was **reapplied** (the earlier attempt could not lock the amount: insufficient balance) | An application still **in process** from an earlier run (not repeated every day) |
-| **Paused**: a login problem (wrong password, expired, immature account), an account left on the temporary password (section 3), or an application that failed | |
+| **Paused**: a login problem (wrong password, expired, immature account), an account left on the temporary password (section 3), an account that could not be checked because of a technical issue (retried next run), or an application that failed | |
 | **Password refreshed**: MeroShare forced a password change and the service set it back to the user's same password. The account keeps applying; the host is advised to set a new password and update it in the app | |
 
 - Accounts left on the temporary password are also collected across all hosts. At the end of the run the team gets **one** alert for the whole batch, not one per host. It is grouped by host and contains the host's contact details, account names and the last 3 characters of the MeroShare username, never a password. This lets someone follow up before the next run.
