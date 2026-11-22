@@ -66,7 +66,7 @@ jobs:
             SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
             SMTP_FROM_EMAIL: ${{ secrets.SMTP_USERNAME }}   # same as login so Gmail doesn't rewrite From
             MAIL_OWNER_EMAIL: ${{ secrets.MAIL_OWNER_EMAIL }}
-            MAIL_ENABLED: 'false'        # flip to 'true' once the mailer code is merged and tested
+            MAIL_ENABLED: 'true'        # flip to 'true' once the mailer code is merged and tested
             SMTP_HOST: 'smtp.gmail.com'
             SMTP_PORT: '587'
             SMTP_SECURITY: 'starttls'
