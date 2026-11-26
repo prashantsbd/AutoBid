@@ -1,6 +1,8 @@
 # Credential Handling Policy (draft)
 
 > Internal draft that describes how the AutoBid runner handles user credentials today. It is the factual basis for the consent and Terms of Service sections we still have to draft. It is not legal text and has not been reviewed by a lawyer.
+>
+> **AutoBid is an independent service. It is not affiliated with, endorsed by, or sponsored by CDSC (CDS and Clearing Limited) or MeroShare.**
 
 ## 1. What we store
 
