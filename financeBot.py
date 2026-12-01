@@ -612,9 +612,41 @@ class GoogleSheets:
 # =========================
 
 
+# Known 409 CONFLICT answers from DEFAULT_TASK_PATH / REAPPLY_TASK_PATH.
+# Matched on a lowercase fragment of MeroShare's "message"; only the code is
+# logged, never the response body (the request carried the transaction PIN).
+#   fragment -> (reason code for ExecutionLogs, note for the run report)
+APPLY_REJECTIONS = {
+    "less than minimum value": ("KITTA_BELOW_MINIMUM", "Kitta below issue minimum"),
+    "invalid crn": ("INVALID_CRN", "CRN needs update"),
+    "wrong transaction pin": ("WRONG_MPIN", "PIN needs update"),
+}
+
+# Rejections that hit every issue of the account the same way. After one, stop
+# submitting for that account this run: a repeated wrong PIN risks a PIN lockout,
+# and a bad CRN would just fail again.
+ACCOUNT_LEVEL_REJECTIONS = {"WRONG_MPIN", "INVALID_CRN", "DECRYPT_MPIN"}
+
+
+def _apply_rejection(resp) -> tuple[str, str]:
+    """(reason code, run-report note) for a failed apply response."""
+    if resp.status_code == 409:
+        try:
+            message = str(resp.json().get("message") or "").lower()
+        except ValueError:
+            message = ""
+        for fragment, rejection in APPLY_REJECTIONS.items():
+            if fragment in message:
+                return rejection
+        return "CONFLICT_UNKNOWN", "Submission error"
+    return f"HTTP_{resp.status_code}", "Submission error"
+
+
 class BaseTask:
     def __init__(self, session: SessionContext):
         self.session = session
+        # reason code when MeroShare rejected the submission (or the PIN could not be decrypted)
+        self.rejection: str | None = None
 
     def execute(self, obj) -> tuple[bool, str | None]:
         """Returns (submitted_ok, short note for the run report)."""
@@ -636,9 +668,27 @@ class BaseTask:
                     reason=str(e),
                 )
             )
+            self.rejection = "DECRYPT_MPIN"
             return False, "PIN needs update"
         resp = self.session.http.post_secret(url, payload, secrets)
-        return resp.ok, None if resp.ok else "Submission error"
+        if resp.ok:
+            return True, None
+
+        self.rejection, note = _apply_rejection(resp)
+        self.session.execution_logs.append(
+            ExecutionLog(
+                timestamp=datetime.now(),
+                batch_id=self.session.batch_id,
+                user_identifier=self.session.user.username,
+                step="APPLY",
+                action="SUBMIT",
+                target=obj.get("companyShareId"),
+                outcome="FAILED",
+                reason=self.rejection,
+                http={"status": resp.status_code},
+            )
+        )
+        return False, note
 
     def build_payload(self, obj):
         raise NotImplementedError
@@ -865,7 +915,22 @@ class TaskExecutor:
         application (skipped issues return nothing, as the run report hides them)."""
         outcomes = []
         objects = self._fetch_objects()
+        blocked_by = None  # account-level rejection code; no more submissions this run
         for obj in objects:
+            if blocked_by:
+                self.session.execution_logs.append(
+                    ExecutionLog(
+                        timestamp=datetime.now(),
+                        batch_id=self.session.batch_id,
+                        user_identifier=self.session.user.username if self.session.user else None,
+                        step="APPLY",
+                        action="ACCOUNT_BLOCKED",
+                        target=obj.get("companyShareId"),
+                        outcome="SKIPPED",
+                        reason=blocked_by,
+                    )
+                )
+                continue
             task = TaskFactory.resolve(obj, self.session)
             if not task:
                 continue
@@ -886,6 +951,8 @@ class TaskExecutor:
                     )
                 )
                 submitted_ok, note = False, "Not confirmed, check MeroShare"
+            if task.rejection in ACCOUNT_LEVEL_REJECTIONS:
+                blocked_by = task.rejection
             if submitted_ok:
                 result = "reapplied" if obj.get("action") == "reapply" else "applied"
             else:

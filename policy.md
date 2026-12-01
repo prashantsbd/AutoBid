@@ -16,6 +16,14 @@
 - Credentials are **write-only** for users. Users can replace their password, MPIN or CRN at any time, but nobody can view them, including the user and the operator.
 - Only the runner has the private key that decrypts credentials. The storage layer (today a spreadsheet, later the backend) never has it.
 
+## 1a. How credentials reach us (encryption on our server)
+
+- When you enter or update your password or MPIN in the app, it is sent to our server over an encrypted connection (HTTPS).
+- **Our server sees the value once, at that moment.** It encrypts it straight away with a public key and stores only the encrypted result. It doesn't keep the original value or write it to logs, files, error reports or backups.
+- The server has only the public key, which can lock values but not unlock them. After encryption, **neither the server nor its operators can read your password or MPIN.** Only the runner, which applies on your behalf, can decrypt it (section 2).
+- **Limitation:** while the value is being submitted, it exists unencrypted in the server's memory for the length of that one request. Someone who had taken control of the server at that moment, or a logging misconfiguration, could expose credentials submitted during that time. Credentials that were already stored would stay protected. We reduce this risk by keeping the private key off the server, not logging request contents, and limiting who can access the server.
+- We may later move encryption into the app, so the value is encrypted on your phone before it is sent. Users will be told if that changes.
+
 ## 2. When we decrypt
 
 - A credential is decrypted only at the moment it goes into a request to MeroShare:
@@ -95,3 +103,5 @@ After each run, every host (the person managing a group of accounts) gets one em
 - [ ] Decide whether a user can opt out of automatic password rotation (section 3.2). If they opt out, a forced change would pause the account until the user changes the password themselves.
 - [ ] Have the section 3 authorization and acknowledgements captured as explicit consent in the app (for example a checkbox at sign-up), and record when consent was given.
 - [ ] Decide on data retention periods for execution logs.
+- [ ] Confirm the server's logging, error reporting (Sentry) and proxy settings never record credential request bodies (section 1a), before launch.
+- [ ] Decide whether and when to move encryption into the app (section 1a).

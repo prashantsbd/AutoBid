@@ -11,3 +11,7 @@ credential_decryptor.py
 encrypt_sheet.py
 CLAUDE.md
 .claudeignore
+add_account.py
+.DS_Store
+capitals.json
+forDjangoModel.md
