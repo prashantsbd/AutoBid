@@ -32,7 +32,8 @@
 - The decrypted value is placed straight into the request. Right after the request finishes, successfully or not, the buffers we control are overwritten with zeros. We keep no other reference to it.
 - Decrypted values are never written to logs, spreadsheets, files, notifications or error messages.
 - **Limitation:** the runtime (Python, the TLS library) can make internal copies that we cannot wipe. The runner is a short-lived process on a disposable cloud machine, and that memory is gone when the run ends.
-- If a credential cannot be decrypted, no login is attempted for that account. The account is skipped and marked for the owner to update.
+- If a credential cannot be decrypted, no login is attempted for that account. The account is skipped and marked for the owner to update. If the MPIN cannot be decrypted, no application is submitted for that account in that run.
+- If MeroShare rejects the MPIN, it is not sent again in the same run (section 4a).
 
 ## 3. Forced password change by MeroShare (password rotation)
 
@@ -78,6 +79,21 @@ The user acknowledges and accepts the following:
 - An account that fails (wrong password, expired account, missing bank link, decryption failure) is skipped. Other accounts are still processed.
 - We keep only the minimum operational records: timestamp, account username, step, outcome and a short reason. We don't keep credentials, and we don't keep portfolio data unless a feature needs it.
 
+### 4a. Rejections when an application is submitted
+
+Login can succeed and MeroShare can still reject the application itself. The service recognises these cases:
+
+| MeroShare's answer | What the service does in that run | What the host sees (section 5) |
+|---|---|---|
+| **Wrong transaction PIN (MPIN)** | Stops submitting for that account. It does not try the PIN again on the account's other open issues, because repeated wrong PINs can lock the PIN. | **Wrong PIN**, paused. Update the MPIN in the app. |
+| **Invalid CRN** | Stops submitting for that account, because every application would fail with the same CRN. | **Invalid CRN**, paused. Update the CRN in the app. |
+| **Applied kitta below the issue's minimum** | Only that issue fails. The account's other issues are still applied. The service does not raise the kitta on its own. | **Failed** for that issue, with the note "Your kitta is below this issue's minimum". |
+| Any other rejection | Only that issue fails. | **Failed** for that issue, with the note "Submission error". |
+
+- Other accounts are always processed, whatever happens to one account.
+- The records keep only a short reason code (`WRONG_MPIN`, `INVALID_CRN`, `KITTA_BELOW_MINIMUM`). MeroShare's response text is not stored, because the request that produced it contained the PIN.
+- **Limitation:** the spreadsheet has no "needs update" state yet, so an account with a wrong PIN or CRN is tried again **once** on the next run (one submission, then it stops again). Once the backend marks such accounts "needs update", they will not be tried again until the user updates the PIN or CRN.
+
 ## 5. Run report emails
 
 After each run, every host (the person managing a group of accounts) gets one email for their own accounts only. To keep it short and useful, it lists account-level details **only for accounts that need the host's attention**:
@@ -86,10 +102,11 @@ After each run, every host (the person managing a group of accounts) gets one em
 |---|---|
 | An application was **applied** in this run | No open issue applies to the account |
 | An application was **reapplied** (the earlier attempt could not lock the amount: insufficient balance) | An application still **in process** from an earlier run (not repeated every day) |
-| **Paused**: a login problem (wrong password, expired, immature account), an account left on the temporary password (section 3), an account that could not be checked because of a technical issue (retried next run), or an application that failed | |
+| **Paused**: a login problem (wrong password, expired, immature account), a **wrong PIN** or **invalid CRN** found while applying (section 4a), an account left on the temporary password (section 3), an account that could not be checked because of a technical issue (retried next run), or an application that failed (for example, kitta below the issue's minimum) | |
 | **Password refreshed**: MeroShare forced a password change and the service set it back to the user's same password. The account keeps applying; the host is advised to set a new password and update it in the app | |
 
 - Accounts left on the temporary password are also collected across all hosts. At the end of the run the team gets **one** alert for the whole batch, not one per host. It is grouped by host and contains the host's contact details, account names and the last 3 characters of the MeroShare username, never a password. This lets someone follow up before the next run.
+- A wrong PIN or invalid CRN is shown **once per account**, not once per issue, and counts as one paused account, the same as a wrong password.
 - The email always states the total, for example "5 of your 7 accounts need attention", so the host knows every account was checked.
 - If no account needs attention, no email is sent for that run.
 - The email never contains credentials. It shows the account holder's name and only the last 3 characters of the MeroShare username, after four asterisks (for example `****021`).
@@ -103,5 +120,8 @@ After each run, every host (the person managing a group of accounts) gets one em
 - [ ] Decide whether a user can opt out of automatic password rotation (section 3.2). If they opt out, a forced change would pause the account until the user changes the password themselves.
 - [ ] Have the section 3 authorization and acknowledgements captured as explicit consent in the app (for example a checkbox at sign-up), and record when consent was given.
 - [ ] Decide on data retention periods for execution logs.
+- [ ] Stop retrying accounts with a wrong PIN or invalid CRN on later runs until the user updates them (section 4a limitation; needs the backend's "needs update" state).
+- [ ] Decide whether the service may raise the kitta to an issue's minimum on its own, and up to what limit, or always leave that to the user (section 4a).
+- [ ] Decide whether wrong PIN / invalid CRN accounts should also go into the end-of-run team alert (today only accounts left on the temporary password do).
 - [ ] Confirm the server's logging, error reporting (Sentry) and proxy settings never record credential request bodies (section 1a), before launch.
 - [ ] Decide whether and when to move encryption into the app (section 1a).
