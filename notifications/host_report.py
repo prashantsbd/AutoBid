@@ -8,6 +8,7 @@ show" policy live in run_report.py (policy.md, section 5).
     report.login_problem("Hari", username, "expired")         # invalid | expired | immature
     report.password_refreshed("Gita", username)               # forced change, restored to the same password
     report.password_reset_stuck("Kamala", username)           # forced change, left on the temporary password
+    report.apply_blocked("Ram", username, "wrong_mpin")       # wrong_mpin | invalid_crn (MeroShare 409 on apply)
     report.application("Gita", username, "ABC Hydro Ltd.", "IPO", 10, 1000, "applied")
     report.add_issue("ABC Hydro Ltd.", "IPO", "Ordinary shares", "2026/11/19")
 
@@ -48,6 +49,14 @@ class HostReport:
         """status: invalid | expired | immature (blocking, shown as Paused)."""
         if status not in ACCOUNT_STATUS:
             raise ValueError(f"unknown login status: {status!r}")
+        self._account(account_name, username)["status"] = status
+
+    def apply_blocked(self, account_name: str, username, status: str) -> None:
+        """status: wrong_mpin | invalid_crn. Login worked, but MeroShare rejected the
+        account's transaction PIN or CRN while applying, so the runner stopped
+        submitting for it this run. Shown as Paused, like a wrong password."""
+        if status not in ("wrong_mpin", "invalid_crn"):
+            raise ValueError(f"unknown apply-blocked status: {status!r}")
         self._account(account_name, username)["status"] = status
 
     def password_refreshed(self, account_name: str, username) -> None:

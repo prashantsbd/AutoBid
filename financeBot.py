@@ -617,7 +617,7 @@ class GoogleSheets:
 # logged, never the response body (the request carried the transaction PIN).
 #   fragment -> (reason code for ExecutionLogs, note for the run report)
 APPLY_REJECTIONS = {
-    "less than minimum value": ("KITTA_BELOW_MINIMUM", "Kitta below issue minimum"),
+    "less than minimum value": ("KITTA_BELOW_MINIMUM", "Your kitta is below this issue’s minimum"),
     "invalid crn": ("INVALID_CRN", "CRN needs update"),
     "wrong transaction pin": ("WRONG_MPIN", "PIN needs update"),
 }
@@ -626,6 +626,13 @@ APPLY_REJECTIONS = {
 # submitting for that account this run: a repeated wrong PIN risks a PIN lockout,
 # and a bad CRN would just fail again.
 ACCOUNT_LEVEL_REJECTIONS = {"WRONG_MPIN", "INVALID_CRN", "DECRYPT_MPIN"}
+
+# account-level rejection -> run report status (HostReport.apply_blocked)
+REPORT_STATUS_BY_REJECTION = {
+    "WRONG_MPIN": "wrong_mpin",
+    "DECRYPT_MPIN": "wrong_mpin",   # stored PIN unusable: same fix for the host (update the PIN)
+    "INVALID_CRN": "invalid_crn",
+}
 
 
 def _apply_rejection(resp) -> tuple[str, str]:
@@ -912,10 +919,12 @@ class TaskExecutor:
 
     def execute(self) -> list[dict]:
         """Runs every applicable task and returns one outcome per submitted
-        application (skipped issues return nothing, as the run report hides them)."""
+        application (skipped issues return nothing, as the run report hides them).
+        After an account-level rejection (wrong PIN, invalid CRN) the rest are
+        skipped and self.blocked_by holds the reason code."""
         outcomes = []
         objects = self._fetch_objects()
-        blocked_by = None  # account-level rejection code; no more submissions this run
+        self.blocked_by = blocked_by = None  # account-level rejection code; no more submissions this run
         for obj in objects:
             if blocked_by:
                 self.session.execution_logs.append(
@@ -952,7 +961,7 @@ class TaskExecutor:
                 )
                 submitted_ok, note = False, "Not confirmed, check MeroShare"
             if task.rejection in ACCOUNT_LEVEL_REJECTIONS:
-                blocked_by = task.rejection
+                self.blocked_by = blocked_by = task.rejection
             if submitted_ok:
                 result = "reapplied" if obj.get("action") == "reapply" else "applied"
             else:
@@ -968,6 +977,7 @@ class TaskExecutor:
                 "result": result,
                 "note": note,
                 "close_date": company_details.get("close_date", "-"),
+                "rejection": task.rejection,
             })
         return outcomes
 
@@ -1066,12 +1076,19 @@ def _process_account(user: dict, report: HostReport, session: SessionContext,
             batch.users_failed += 1
             return
 
-        for outcome in TaskExecutor(session).execute():
+        executor = TaskExecutor(session)
+        for outcome in executor.execute():
             report.add_issue(outcome["company"], outcome["issue_type"], closes=outcome["close_date"])
+            if outcome["rejection"] in ACCOUNT_LEVEL_REJECTIONS:
+                continue  # shown once as the account's status (Wrong PIN / Invalid CRN), not per issue
             report.application(account_name, username, outcome["company"], outcome["issue_type"],
                                outcome["units"], outcome["amount"], outcome["result"], note=outcome["note"])
         login_service.logout()
-        batch.users_processed += 1
+        if executor.blocked_by:
+            report.apply_blocked(account_name, username, REPORT_STATUS_BY_REJECTION[executor.blocked_by])
+            batch.users_failed += 1
+        else:
+            batch.users_processed += 1
 
     except Exception as e:
         # timeout, raise_for_status, unexpected response shape...: report it and move on
